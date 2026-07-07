@@ -1,0 +1,2611 @@
+name: waeri scalper bot
+description: A trading bot control app for MetaTrader 5/4.
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.1.0
+  provider: ^6.0.0
+  shared_preferences: ^2.2.0
+  intl: ^0.19.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'providers/server_provider.dart';
+import 'providers/bot_provider.dart';
+import 'screens/home_screen.dart';
+import 'screens/settings_screen.dart';
+
+void main() {
+  runApp(const WaeriApp());
+}
+
+class WaeriApp extends StatelessWidget {
+  const WaeriApp({Key? key}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    return MultiProvider(
+      providers: [
+        ChangeNotifierProvider(create: (_) => ServerProvider()),
+        ChangeNotifierProxyProvider<ServerProvider, BotProvider>(
+          create: (_) => BotProvider(null),
+          update: (_, server, previous) => BotProvider(server),
+        ),
+      ],
+      child: MaterialApp(
+        title: 'Waeri',
+        theme: ThemeData(
+          primarySwatch: Colors.blue,
+          useMaterial3: true,
+          brightness: Brightness.dark,
+          scaffoldBackgroundColor: const Color(0xFF0A0E27),
+          appBarTheme: const AppBarTheme(
+            backgroundColor: Color(0xFF1A1F3A),
+            elevation: 0,
+          ),
+          cardTheme: CardTheme(
+            color: const Color(0xFF1A1F3A),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+        ),
+        home: const RootScreen(),
+      ),
+    );
+  }
+}
+
+class RootScreen extends StatefulWidget {
+  const RootScreen({Key? key}) : super(key: key);
+
+  @override
+  State<RootScreen> createState() => _RootScreenState();
+}
+
+class _RootScreenState extends State<RootScreen> {
+  int _selectedIndex = 0;
+
+  final List<Widget> _screens = [
+    const HomeScreen(),
+    const SettingsScreen(),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: _screens[_selectedIndex],
+      bottomNavigationBar: BottomNavigationBar(
+        currentIndex: _selectedIndex,
+        backgroundColor: const Color(0xFF1A1F3A),
+        selectedItemColor: Colors.blue,
+        unselectedItemColor: Colors.grey,
+        onTap: (index) {
+          setState(() {
+            _selectedIndex = index;
+          });
+        },
+        items: const [
+          BottomNavigationBarItem(
+            icon: Icon(Icons.dashboard),
+            label: 'Dashboard',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.settings),
+            label: 'Settings',
+          ),
+        ],
+      ),
+    );
+  }
+}
+class ServerConfig {
+  final String host;
+  final int port;
+  final String brokerType;
+  final String? mtTerminalPath;
+  final int? login;
+  final String? password;
+  final String? server;
+
+  ServerConfig({
+    required this.host,
+    required this.port,
+    this.brokerType = 'mt5',
+    this.mtTerminalPath,
+    this.login,
+    this.password,
+    this.server,
+  });
+
+  String get baseUrl => 'http://$host:$port';
+  String get bridgeUrl => '${baseUrl}/api';
+
+  Map<String, dynamic> toJson() {
+    return {
+      'host': host,
+      'port': port,
+      'brokerType': brokerType,
+      'mtTerminalPath': mtTerminalPath,
+      'login': login,
+      'password': password,
+      'server': server,
+    };
+  }
+
+  factory ServerConfig.fromJson(Map<String, dynamic> json) {
+    return ServerConfig(
+      host: json['host'] ?? 'localhost',
+      port: json['port'] ?? 8787,
+      brokerType: json['brokerType'] ?? 'mt5',
+      mtTerminalPath: json['mtTerminalPath'],
+      login: json['login'],
+      password: json['password'],
+      server: json['server'],
+    );
+  }
+}
+class AccountInfo {
+  final int login;
+  final String server;
+  final double balance;
+  final double equity;
+  final bool isDemo;
+
+  AccountInfo({
+    required this.login,
+    required this.server,
+    required this.balance,
+    required this.equity,
+    required this.isDemo,
+  });
+
+  factory AccountInfo.fromJson(Map<String, dynamic> json) {
+    return AccountInfo(
+      login: json['login'] ?? 0,
+      server: json['server'] ?? 'Unknown',
+      balance: (json['balance'] ?? 0).toDouble(),
+      equity: (json['equity'] ?? 0).toDouble(),
+      isDemo: json['is_demo'] ?? false,
+    );
+  }
+}
+class Position {
+  final int ticket;
+  final String type;
+  final double volume;
+  final double priceOpen;
+  final double profit;
+
+  Position({
+    required this.ticket,
+    required this.type,
+    required this.volume,
+    required this.priceOpen,
+    required this.profit,
+  });
+
+  factory Position.fromJson(Map<String, dynamic> json) {
+    return Position(
+      ticket: json['ticket'] ?? 0,
+      type: json['type'] ?? 'buy',
+      volume: (json['volume'] ?? 0).toDouble(),
+      priceOpen: (json['price_open'] ?? 0).toDouble(),
+      profit: (json['profit'] ?? 0).toDouble(),
+    );
+  }
+}
+import 'account_info.dart';
+import 'position.dart';
+
+class BotStatus {
+  final bool connected;
+  final bool running;
+  final AccountInfo? account;
+  final List<Position> positions;
+  final double floatingPnl;
+  final List<String> logs;
+
+  BotStatus({
+    required this.connected,
+    required this.running,
+    this.account,
+    this.positions = const [],
+    this.floatingPnl = 0.0,
+    this.logs = const [],
+  });
+
+  factory BotStatus.fromJson(Map<String, dynamic> json) {
+    final positions = (json['positions'] as List?)
+            ?.map((p) => Position.fromJson(p as Map<String, dynamic>))
+            .toList() ??
+        [];
+
+    return BotStatus(
+      connected: json['connected'] ?? false,
+      running: json['running'] ?? false,
+      account: json['account'] != null
+          ? AccountInfo.fromJson(json['account'] as Map<String, dynamic>)
+          : null,
+      positions: positions,
+      floatingPnl: (json['floating_pnl'] ?? 0).toDouble(),
+      logs: List<String>.from(json['logs'] as List? ?? []),
+    );
+  }
+}
+class BotParams {
+  final String symbol;
+  final String direction;
+  final double initialLot;
+  final double lotMultiplier;
+  final double maxLot;
+  final int gridStepPoints;
+  final int maxGridTrades;
+  final double takeProfitUsd;
+  final double maxLossUsd;
+  final double checkInterval;
+
+  BotParams({
+    required this.symbol,
+    required this.direction,
+    required this.initialLot,
+    required this.lotMultiplier,
+    required this.maxLot,
+    required this.gridStepPoints,
+    required this.maxGridTrades,
+    required this.takeProfitUsd,
+    required this.maxLossUsd,
+    this.checkInterval = 5.0,
+  });
+
+  Map<String, dynamic> toJson() {
+    return {
+      'symbol': symbol,
+      'direction': direction,
+      'initial_lot': initialLot,
+      'lot_multiplier': lotMultiplier,
+      'max_lot': maxLot,
+      'grid_step_points': gridStepPoints,
+      'max_grid_trades': maxGridTrades,
+      'take_profit_usd': takeProfitUsd,
+      'max_loss_usd': maxLossUsd,
+      'check_interval': checkInterval,
+    };
+  }
+
+  factory BotParams.fromJson(Map<String, dynamic> json) {
+    return BotParams(
+      symbol: json['symbol'] ?? 'EURUSD',
+      direction: json['direction'] ?? 'buy',
+      initialLot: (json['initial_lot'] ?? 0.1).toDouble(),
+      lotMultiplier: (json['lot_multiplier'] ?? 1.5).toDouble(),
+      maxLot: (json['max_lot'] ?? 10.0).toDouble(),
+      gridStepPoints: json['grid_step_points'] ?? 50,
+      maxGridTrades: json['max_grid_trades'] ?? 10,
+      takeProfitUsd: (json['take_profit_usd'] ?? 100.0).toDouble(),
+      maxLossUsd: (json['max_loss_usd'] ?? 500.0).toDouble(),
+      checkInterval: (json['check_interval'] ?? 5.0).toDouble(),
+    );
+  }
+}
+import 'package:http/http.dart' as http;
+import 'dart:convert';
+import '../models/server_config.dart';
+import '../models/bot_status.dart';
+import '../models/bot_params.dart';
+import '../models/account_info.dart';
+
+class ApiService {
+  final ServerConfig config;
+
+  ApiService(this.config);
+
+  Future<bool> checkHealth() async {
+    try {
+      final response = await http
+          .get(Uri.parse('${config.bridgeUrl}/health'))
+          .timeout(const Duration(seconds: 5));
+      return response.statusCode == 200;
+    } catch (e) {
+      print('Health check failed: $e');
+      return false;
+    }
+  }
+
+  Future<BotStatus> connect({
+    String? mtPath,
+    int? login,
+    String? password,
+    String? server,
+  }) async {
+    try {
+      final body = {
+        if (mtPath != null) 'path': mtPath,
+        if (login != null) 'login': login,
+        if (password != null) 'password': password,
+        if (server != null) 'server': server,
+      };
+
+      final response = await http.post(
+        Uri.parse('${config.bridgeUrl}/connect'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode(body),
+      );
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data['ok'] == true) {
+          return BotStatus(
+            connected: true,
+            running: false,
+            account: data['account'] != null
+                ? AccountInfo.fromJson(data['account'])
+                : null,
+          );
+        }
+      }
+      throw Exception(response.body);
+    } catch (e) {
+      throw Exception('Connection failed: $e');
+    }
+  }
+
+  Future<void> startBot(BotParams params) async {
+    try {
+      final response = await http.post(
+        Uri.parse('${config.bridgeUrl}/start'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode(params.toJson()),
+      );
+
+      if (response.statusCode != 200) {
+        throw Exception(response.body);
+      }
+    } catch (e) {
+      throw Exception('Failed to start bot: $e');
+    }
+  }
+
+  Future<void> stopBot() async {
+    try {
+      final response =
+          await http.post(Uri.parse('${config.bridgeUrl}/stop'));
+
+      if (response.statusCode != 200) {
+        throw Exception(response.body);
+      }
+    } catch (e) {
+      throw Exception('Failed to stop bot: $e');
+    }
+  }
+
+  Future<void> closeAll() async {
+    try {
+      final response =
+          await http.post(Uri.parse('${config.bridgeUrl}/close_all'));
+
+      if (response.statusCode != 200) {
+        throw Exception(response.body);
+      }
+    } catch (e) {
+      throw Exception('Failed to close positions: $e');
+    }
+  }
+
+  Future<BotStatus> getStatus() async {
+    try {
+      final response = await http.get(
+        Uri.parse('${config.bridgeUrl}/status'),
+      );
+
+      if (response.statusCode == 200) {
+        return BotStatus.fromJson(jsonDecode(response.body));
+      }
+      throw Exception('Failed to get status: ${response.statusCode}');
+    } catch (e) {
+      throw Exception('Status fetch failed: $e');
+    }
+  }
+
+  Future<BotParams> getParams() async {
+    try {
+      final response = await http.get(
+        Uri.parse('${config.bridgeUrl}/params'),
+      );
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data['ok'] == true && data['params'] != null) {
+          return BotParams.fromJson(data['params']);
+        }
+      }
+      throw Exception('Failed to get params: ${response.statusCode}');
+    } catch (e) {
+      throw Exception('Failed to fetch params: $e');
+    }
+  }
+}
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'dart:convert';
+import '../models/server_config.dart';
+import '../services/api_service.dart';
+
+class ServerProvider extends ChangeNotifier {
+  late SharedPreferences _prefs;
+  ServerConfig? _config;
+  String? _error;
+  bool _isConnecting = false;
+  bool _isConnected = false;
+
+  ServerConfig? get config => _config;
+  String? get error => _error;
+  bool get isConnecting => _isConnecting;
+  bool get isConnected => _isConnected;
+
+  ApiService? get apiService => _config != null ? ApiService(_config!) : null;
+
+  ServerProvider() {
+    _initPrefs();
+  }
+
+  Future<void> _initPrefs() async {
+    _prefs = await SharedPreferences.getInstance();
+    _loadSavedConfig();
+  }
+
+  void _loadSavedConfig() {
+    final configJson = _prefs.getString('server_config');
+    if (configJson != null) {
+      try {
+        _config = ServerConfig.fromJson(jsonDecode(configJson));
+        notifyListeners();
+      } catch (e) {
+        print('Failed to load config: $e');
+      }
+    }
+  }
+
+  Future<void> saveConfig(ServerConfig config) async {
+    _config = config;
+    await _prefs.setString('server_config', jsonEncode(config.toJson()));
+    notifyListeners();
+  }
+
+  Future<bool> testConnection() async {
+    if (_config == null) {
+      _error = 'No server configuration';
+      notifyListeners();
+      return false;
+    }
+
+    _isConnecting = true;
+    _error = null;
+    notifyListeners();
+
+    try {
+      final api = ApiService(_config!);
+      final health = await api.checkHealth();
+
+      if (health) {
+        _isConnected = true;
+        _error = null;
+      } else {
+        _isConnected = false;
+        _error = 'Server not responding';
+      }
+    } catch (e) {
+      _isConnected = false;
+      _error = e.toString();
+    }
+
+    _isConnecting = false;
+    notifyListeners();
+    return _isConnected;
+  }
+
+  Future<void> clearConfig() async {
+    _config = null;
+    _isConnected = false;
+    await _prefs.remove('server_config');
+    notifyListeners();
+  }
+}
+import 'package:flutter/foundation.dart';
+import 'dart:async';
+import '../models/bot_status.dart';
+import '../models/bot_params.dart';
+import '../providers/server_provider.dart';
+
+class BotProvider extends ChangeNotifier {
+  final ServerProvider? serverProvider;
+
+  BotStatus? _status;
+  BotParams? _currentParams;
+  String? _error;
+  bool _isLoading = false;
+  Timer? _statusTimer;
+
+  BotStatus? get status => _status;
+  BotParams? get currentParams => _currentParams;
+  String? get error => _error;
+  bool get isLoading => _isLoading;
+  bool get isRunning => _status?.running ?? false;
+  bool get isConnected => _status?.connected ?? false;
+
+  BotProvider(this.serverProvider) {
+    if (serverProvider?.isConnected ?? false) {
+      startPolling();
+    }
+  }
+
+  void startPolling() {
+    _statusTimer?.cancel();
+    fetchStatus();
+    _statusTimer = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => fetchStatus(),
+    );
+  }
+
+  void stopPolling() {
+    _statusTimer?.cancel();
+    _statusTimer = null;
+  }
+
+  Future<void> fetchStatus() async {
+    try {
+      final api = serverProvider?.apiService;
+      if (api == null) return;
+
+      _status = await api.getStatus();
+      _error = null;
+    } catch (e) {
+      _error = e.toString();
+    }
+    notifyListeners();
+  }
+
+  Future<void> fetchParams() async {
+    try {
+      final api = serverProvider?.apiService;
+      if (api == null) return;
+
+      _currentParams = await api.getParams();
+      _error = null;
+    } catch (e) {
+      _error = e.toString();
+    }
+    notifyListeners();
+  }
+
+  Future<void> startBot(BotParams params) async {
+    _isLoading = true;
+    _error = null;
+    notifyListeners();
+
+    try {
+      final api = serverProvider?.apiService;
+      if (api == null) throw Exception('API not initialized');
+
+      await api.startBot(params);
+      _currentParams = params;
+      await Future.delayed(const Duration(milliseconds: 500));
+      await fetchStatus();
+    } catch (e) {
+      _error = e.toString();
+    }
+
+    _isLoading = false;
+    notifyListeners();
+  }
+
+  Future<void> stopBot() async {
+    _isLoading = true;
+    _error = null;
+    notifyListeners();
+
+    try {
+      final api = serverProvider?.apiService;
+      if (api == null) throw Exception('API not initialized');
+
+      await api.stopBot();
+      await Future.delayed(const Duration(milliseconds: 500));
+      await fetchStatus();
+    } catch (e) {
+      _error = e.toString();
+    }
+
+    _isLoading = false;
+    notifyListeners();
+  }
+
+  Future<void> closeAllPositions() async {
+    _isLoading = true;
+    _error = null;
+    notifyListeners();
+
+    try {
+      final api = serverProvider?.apiService;
+      if (api == null) throw Exception('API not initialized');
+
+      await api.closeAll();
+      await Future.delayed(const Duration(milliseconds: 500));
+      await fetchStatus();
+    } catch (e) {
+      _error = e.toString();
+    }
+
+    _isLoading = false;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    stopPolling();
+    super.dispose();
+  }
+}
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../providers/server_provider.dart';
+import '../providers/bot_provider.dart';
+import 'bot_config_screen.dart';
+
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({Key? key}) : super(key: key);
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      final botProvider = context.read<BotProvider>();
+      botProvider.startPolling();
+    });
+  }
+
+  @override
+  void dispose() {
+    context.read<BotProvider>().stopPolling();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Waeri Dashboard'),
+        centerTitle: true,
+        elevation: 0,
+      ),
+      body: Consumer2<ServerProvider, BotProvider>(
+        builder: (context, serverProvider, botProvider, _) {
+          if (serverProvider.config == null) {
+            return Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.cloud_off, size: 80, color: Colors.grey),
+                  const SizedBox(height: 20),
+                  const Text(
+                    'No server configured',
+                    style: TextStyle(fontSize: 18),
+                  ),
+                  const SizedBox(height: 20),
+                  ElevatedButton(
+                    onPressed: () {
+                      // Navigate to settings tab
+                    },
+                    child: const Text('Go to Settings'),
+                  ),
+                ],
+              ),
+            );
+          }
+
+          return SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              children: [
+                // Connection Status
+                _buildConnectionCard(serverProvider),
+                const SizedBox(height: 16),
+
+                // Account Info
+                if (botProvider.status?.account != null)
+                  _buildAccountCard(botProvider),
+                const SizedBox(height: 16),
+
+                // Bot Control
+                _buildBotControlCard(context, botProvider),
+                const SizedBox(height: 16),
+
+                // Positions
+                if (botProvider.status?.positions.isNotEmpty ?? false)
+                  _buildPositionsCard(botProvider),
+                const SizedBox(height: 16),
+
+                // Logs
+                if (botProvider.status?.logs.isNotEmpty ?? false)
+                  _buildLogsCard(botProvider),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildConnectionCard(ServerProvider provider) {
+    final connected = provider.isConnected;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          children: [
+            Container(
+              width: 12,
+              height: 12,
+              decoration: BoxDecoration(
+                color: connected ? Colors.green : Colors.red,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Server Status',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  ),
+                  Text(
+                    connected ? 'Connected' : 'Disconnected',
+                    style: TextStyle(
+                      color: connected ? Colors.green : Colors.red,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (!connected)
+              ElevatedButton(
+                onPressed: () async {
+                  await provider.testConnection();
+                },
+                child: const Text('Retry'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAccountCard(BotProvider botProvider) {
+    final account = botProvider.status!.account!;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Account Information',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Server', style: TextStyle(color: Colors.grey)),
+                    Text(account.server),
+                  ],
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    const Text('Login', style: TextStyle(color: Colors.grey)),
+                    Text(account.login.toString()),
+                  ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Balance', style: TextStyle(color: Colors.grey)),
+                    Text('\$${account.balance.toStringAsFixed(2)}'),
+                  ],
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    const Text('Equity', style: TextStyle(color: Colors.grey)),
+                    Text('\$${account.equity.toStringAsFixed(2)}'),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBotControlCard(BuildContext context, BotProvider botProvider) {
+    final isRunning = botProvider.isRunning;
+    final isLoading = botProvider.isLoading;
+    final pnl = botProvider.status?.floatingPnl ?? 0.0;
+    final positions = botProvider.status?.positions ?? [];
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Bot Control',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Container(
+                  width: 12,
+                  height: 12,
+                  decoration: BoxDecoration(
+                    color: isRunning ? Colors.green : Colors.grey,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  isRunning ? 'Running' : 'Stopped',
+                  style: TextStyle(
+                    color: isRunning ? Colors.green : Colors.grey,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Floating P&L',
+                        style: TextStyle(color: Colors.grey, fontSize: 12),
+                      ),
+                      Text(
+                        '\$${pnl.toStringAsFixed(2)}',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: pnl >= 0 ? Colors.green : Colors.red,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Positions',
+                        style: TextStyle(color: Colors.grey, fontSize: 12),
+                      ),
+                      Text(
+                        positions.length.toString(),
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: isLoading
+                    ? null
+                    : () {
+                        if (isRunning) {
+                          botProvider.stopBot();
+                        } else {
+                          Navigator.of(context)
+                              .push(
+                            MaterialPageRoute(
+                              builder: (_) => const BotConfigScreen(),
+                            ),
+                          )
+                              .then((_) {
+                            botProvider.fetchStatus();
+                          });
+                        }
+                      },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: isRunning ? Colors.red : Colors.green,
+                  disabledBackgroundColor: Colors.grey,
+                ),
+                child: Text(isRunning ? 'Stop Bot' : 'Start Bot'),
+              ),
+            ),
+            if (isRunning && positions.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: isLoading
+                      ? null
+                      : () {
+                          showDialog(
+                            context: context,
+                            builder: (_) => AlertDialog(
+                              title: const Text('Close All Positions?'),
+                              content: const Text(
+                                'Are you sure you want to close all open positions?',
+                              ),
+                              actions: [
+                                TextButton(
+                                  onPressed: () =>
+                                      Navigator.of(context).pop(),
+                                  child: const Text('Cancel'),
+                                ),
+                                TextButton(
+                                  onPressed: () {
+                                    botProvider.closeAllPositions();
+                                    Navigator.of(context).pop();
+                                  },
+                                  child: const Text(
+                                    'Close All',
+                                    style: TextStyle(color: Colors.red),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.orange,
+                  ),
+                  child: const Text('Close All Positions'),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPositionsCard(BotProvider botProvider) {
+    final positions = botProvider.status?.positions ?? [];
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Open Positions',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+            ...positions.map((pos) => Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        pos.type.toUpperCase(),
+                        style: TextStyle(
+                          color:
+                              pos.type == 'buy' ? Colors.green : Colors.red,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      Text(
+                        '${pos.volume} lots @ ${pos.priceOpen.toStringAsFixed(5)}',
+                        style: const TextStyle(fontSize: 12, color: Colors.grey),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    '\$${pos.profit.toStringAsFixed(2)}',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: pos.profit >= 0 ? Colors.green : Colors.red,
+                    ),
+                  ),
+                ],
+              ),
+            )),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLogsCard(BotProvider botProvider) {
+    final logs = botProvider.status?.logs ?? [];
+    final displayLogs = logs.take(10).toList().reversed.toList();
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Recent Logs',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              decoration: BoxDecoration(
+                color: const Color(0xFF0A0E27),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              padding: const EdgeInsets.all(8),
+              constraints: const BoxConstraints(maxHeight: 200),
+              child: SingleChildScrollView(
+                reverse: true,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: displayLogs
+                      .map((log) => Text(
+                        log,
+                        style: const TextStyle(
+                          fontSize: 10,
+                          color: Colors.grey,
+                          fontFamily: 'monospace',
+                        ),
+                      ))
+                      .toList(),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../providers/server_provider.dart';
+import '../providers/bot_provider.dart';
+import 'bot_config_screen.dart';
+
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({Key? key}) : super(key: key);
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      final botProvider = context.read<BotProvider>();
+      botProvider.startPolling();
+    });
+  }
+
+  @override
+  void dispose() {
+    context.read<BotProvider>().stopPolling();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Waeri Dashboard'),
+        centerTitle: true,
+        elevation: 0,
+      ),
+      body: Consumer2<ServerProvider, BotProvider>(
+        builder: (context, serverProvider, botProvider, _) {
+          if (serverProvider.config == null) {
+            return Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.cloud_off, size: 80, color: Colors.grey),
+                  const SizedBox(height: 20),
+                  const Text(
+                    'No server configured',
+                    style: TextStyle(fontSize: 18),
+                  ),
+                  const SizedBox(height: 20),
+                  ElevatedButton(
+                    onPressed: () {
+                      // Navigate to settings tab
+                    },
+                    child: const Text('Go to Settings'),
+                  ),
+                ],
+              ),
+            );
+          }
+
+          return SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              children: [
+                // Connection Status
+                _buildConnectionCard(serverProvider),
+                const SizedBox(height: 16),
+
+                // Account Info
+                if (botProvider.status?.account != null)
+                  _buildAccountCard(botProvider),
+                const SizedBox(height: 16),
+
+                // Bot Control
+                _buildBotControlCard(context, botProvider),
+                const SizedBox(height: 16),
+
+                // Positions
+                if (botProvider.status?.positions.isNotEmpty ?? false)
+                  _buildPositionsCard(botProvider),
+                const SizedBox(height: 16),
+
+                // Logs
+                if (botProvider.status?.logs.isNotEmpty ?? false)
+                  _buildLogsCard(botProvider),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildConnectionCard(ServerProvider provider) {
+    final connected = provider.isConnected;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          children: [
+            Container(
+              width: 12,
+              height: 12,
+              decoration: BoxDecoration(
+                color: connected ? Colors.green : Colors.red,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Server Status',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  ),
+                  Text(
+                    connected ? 'Connected' : 'Disconnected',
+                    style: TextStyle(
+                      color: connected ? Colors.green : Colors.red,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (!connected)
+              ElevatedButton(
+                onPressed: () async {
+                  await provider.testConnection();
+                },
+                child: const Text('Retry'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAccountCard(BotProvider botProvider) {
+    final account = botProvider.status!.account!;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Account Information',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Server', style: TextStyle(color: Colors.grey)),
+                    Text(account.server),
+                  ],
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    const Text('Login', style: TextStyle(color: Colors.grey)),
+                    Text(account.login.toString()),
+                  ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Balance', style: TextStyle(color: Colors.grey)),
+                    Text('\$${account.balance.toStringAsFixed(2)}'),
+                  ],
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    const Text('Equity', style: TextStyle(color: Colors.grey)),
+                    Text('\$${account.equity.toStringAsFixed(2)}'),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBotControlCard(BuildContext context, BotProvider botProvider) {
+    final isRunning = botProvider.isRunning;
+    final isLoading = botProvider.isLoading;
+    final pnl = botProvider.status?.floatingPnl ?? 0.0;
+    final positions = botProvider.status?.positions ?? [];
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Bot Control',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Container(
+                  width: 12,
+                  height: 12,
+                  decoration: BoxDecoration(
+                    color: isRunning ? Colors.green : Colors.grey,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  isRunning ? 'Running' : 'Stopped',
+                  style: TextStyle(
+                    color: isRunning ? Colors.green : Colors.grey,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Floating P&L',
+                        style: TextStyle(color: Colors.grey, fontSize: 12),
+                      ),
+                      Text(
+                        '\$${pnl.toStringAsFixed(2)}',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: pnl >= 0 ? Colors.green : Colors.red,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Positions',
+                        style: TextStyle(color: Colors.grey, fontSize: 12),
+                      ),
+                      Text(
+                        positions.length.toString(),
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: isLoading
+                    ? null
+                    : () {
+                        if (isRunning) {
+                          botProvider.stopBot();
+                        } else {
+                          Navigator.of(context)
+                              .push(
+                            MaterialPageRoute(
+                              builder: (_) => const BotConfigScreen(),
+                            ),
+                          )
+                              .then((_) {
+                            botProvider.fetchStatus();
+                          });
+                        }
+                      },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: isRunning ? Colors.red : Colors.green,
+                  disabledBackgroundColor: Colors.grey,
+                ),
+                child: Text(isRunning ? 'Stop Bot' : 'Start Bot'),
+              ),
+            ),
+            if (isRunning && positions.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: isLoading
+                      ? null
+                      : () {
+                          showDialog(
+                            context: context,
+                            builder: (_) => AlertDialog(
+                              title: const Text('Close All Positions?'),
+                              content: const Text(
+                                'Are you sure you want to close all open positions?',
+                              ),
+                              actions: [
+                                TextButton(
+                                  onPressed: () =>
+                                      Navigator.of(context).pop(),
+                                  child: const Text('Cancel'),
+                                ),
+                                TextButton(
+                                  onPressed: () {
+                                    botProvider.closeAllPositions();
+                                    Navigator.of(context).pop();
+                                  },
+                                  child: const Text(
+                                    'Close All',
+                                    style: TextStyle(color: Colors.red),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.orange,
+                  ),
+                  child: const Text('Close All Positions'),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPositionsCard(BotProvider botProvider) {
+    final positions = botProvider.status?.positions ?? [];
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Open Positions',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+            ...positions.map((pos) => Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        pos.type.toUpperCase(),
+                        style: TextStyle(
+                          color:
+                              pos.type == 'buy' ? Colors.green : Colors.red,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      Text(
+                        '${pos.volume} lots @ ${pos.priceOpen.toStringAsFixed(5)}',
+                        style: const TextStyle(fontSize: 12, color: Colors.grey),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    '\$${pos.profit.toStringAsFixed(2)}',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: pos.profit >= 0 ? Colors.green : Colors.red,
+                    ),
+                  ),
+                ],
+              ),
+            )),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLogsCard(BotProvider botProvider) {
+    final logs = botProvider.status?.logs ?? [];
+    final displayLogs = logs.take(10).toList().reversed.toList();
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Recent Logs',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              decoration: BoxDecoration(
+                color: const Color(0xFF0A0E27),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              padding: const EdgeInsets.all(8),
+              constraints: const BoxConstraints(maxHeight: 200),
+              child: SingleChildScrollView(
+                reverse: true,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: displayLogs
+                      .map((log) => Text(
+                        log,
+                        style: const TextStyle(
+                          fontSize: 10,
+                          color: Colors.grey,
+                          fontFamily: 'monospace',
+                        ),
+                      ))
+                      .toList(),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../providers/server_provider.dart';
+import '../providers/bot_provider.dart';
+import 'bot_config_screen.dart';
+
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({Key? key}) : super(key: key);
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      final botProvider = context.read<BotProvider>();
+      botProvider.startPolling();
+    });
+  }
+
+  @override
+  void dispose() {
+    context.read<BotProvider>().stopPolling();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Waeri Dashboard'),
+        centerTitle: true,
+        elevation: 0,
+      ),
+      body: Consumer2<ServerProvider, BotProvider>(
+        builder: (context, serverProvider, botProvider, _) {
+          if (serverProvider.config == null) {
+            return Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.cloud_off, size: 80, color: Colors.grey),
+                  const SizedBox(height: 20),
+                  const Text(
+                    'No server configured',
+                    style: TextStyle(fontSize: 18),
+                  ),
+                  const SizedBox(height: 20),
+                  ElevatedButton(
+                    onPressed: () {
+                      // Navigate to settings tab
+                    },
+                    child: const Text('Go to Settings'),
+                  ),
+                ],
+              ),
+            );
+          }
+
+          return SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              children: [
+                // Connection Status
+                _buildConnectionCard(serverProvider),
+                const SizedBox(height: 16),
+
+                // Account Info
+                if (botProvider.status?.account != null)
+                  _buildAccountCard(botProvider),
+                const SizedBox(height: 16),
+
+                // Bot Control
+                _buildBotControlCard(context, botProvider),
+                const SizedBox(height: 16),
+
+                // Positions
+                if (botProvider.status?.positions.isNotEmpty ?? false)
+                  _buildPositionsCard(botProvider),
+                const SizedBox(height: 16),
+
+                // Logs
+                if (botProvider.status?.logs.isNotEmpty ?? false)
+                  _buildLogsCard(botProvider),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildConnectionCard(ServerProvider provider) {
+    final connected = provider.isConnected;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          children: [
+            Container(
+              width: 12,
+              height: 12,
+              decoration: BoxDecoration(
+                color: connected ? Colors.green : Colors.red,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Server Status',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  ),
+                  Text(
+                    connected ? 'Connected' : 'Disconnected',
+                    style: TextStyle(
+                      color: connected ? Colors.green : Colors.red,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (!connected)
+              ElevatedButton(
+                onPressed: () async {
+                  await provider.testConnection();
+                },
+                child: const Text('Retry'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAccountCard(BotProvider botProvider) {
+    final account = botProvider.status!.account!;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Account Information',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Server', style: TextStyle(color: Colors.grey)),
+                    Text(account.server),
+                  ],
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    const Text('Login', style: TextStyle(color: Colors.grey)),
+                    Text(account.login.toString()),
+                  ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Balance', style: TextStyle(color: Colors.grey)),
+                    Text('\$${account.balance.toStringAsFixed(2)}'),
+                  ],
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    const Text('Equity', style: TextStyle(color: Colors.grey)),
+                    Text('\$${account.equity.toStringAsFixed(2)}'),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBotControlCard(BuildContext context, BotProvider botProvider) {
+    final isRunning = botProvider.isRunning;
+    final isLoading = botProvider.isLoading;
+    final pnl = botProvider.status?.floatingPnl ?? 0.0;
+    final positions = botProvider.status?.positions ?? [];
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Bot Control',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Container(
+                  width: 12,
+                  height: 12,
+                  decoration: BoxDecoration(
+                    color: isRunning ? Colors.green : Colors.grey,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  isRunning ? 'Running' : 'Stopped',
+                  style: TextStyle(
+                    color: isRunning ? Colors.green : Colors.grey,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Floating P&L',
+                        style: TextStyle(color: Colors.grey, fontSize: 12),
+                      ),
+                      Text(
+                        '\$${pnl.toStringAsFixed(2)}',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: pnl >= 0 ? Colors.green : Colors.red,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Positions',
+                        style: TextStyle(color: Colors.grey, fontSize: 12),
+                      ),
+                      Text(
+                        positions.length.toString(),
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: isLoading
+                    ? null
+                    : () {
+                        if (isRunning) {
+                          botProvider.stopBot();
+                        } else {
+                          Navigator.of(context)
+                              .push(
+                            MaterialPageRoute(
+                              builder: (_) => const BotConfigScreen(),
+                            ),
+                          )
+                              .then((_) {
+                            botProvider.fetchStatus();
+                          });
+                        }
+                      },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: isRunning ? Colors.red : Colors.green,
+                  disabledBackgroundColor: Colors.grey,
+                ),
+                child: Text(isRunning ? 'Stop Bot' : 'Start Bot'),
+              ),
+            ),
+            if (isRunning && positions.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: isLoading
+                      ? null
+                      : () {
+                          showDialog(
+                            context: context,
+                            builder: (_) => AlertDialog(
+                              title: const Text('Close All Positions?'),
+                              content: const Text(
+                                'Are you sure you want to close all open positions?',
+                              ),
+                              actions: [
+                                TextButton(
+                                  onPressed: () =>
+                                      Navigator.of(context).pop(),
+                                  child: const Text('Cancel'),
+                                ),
+                                TextButton(
+                                  onPressed: () {
+                                    botProvider.closeAllPositions();
+                                    Navigator.of(context).pop();
+                                  },
+                                  child: const Text(
+                                    'Close All',
+                                    style: TextStyle(color: Colors.red),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.orange,
+                  ),
+                  child: const Text('Close All Positions'),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPositionsCard(BotProvider botProvider) {
+    final positions = botProvider.status?.positions ?? [];
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Open Positions',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+            ...positions.map((pos) => Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        pos.type.toUpperCase(),
+                        style: TextStyle(
+                          color:
+                              pos.type == 'buy' ? Colors.green : Colors.red,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      Text(
+                        '${pos.volume} lots @ ${pos.priceOpen.toStringAsFixed(5)}',
+                        style: const TextStyle(fontSize: 12, color: Colors.grey),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    '\$${pos.profit.toStringAsFixed(2)}',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: pos.profit >= 0 ? Colors.green : Colors.red,
+                    ),
+                  ),
+                ],
+              ),
+            )),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLogsCard(BotProvider botProvider) {
+    final logs = botProvider.status?.logs ?? [];
+    final displayLogs = logs.take(10).toList().reversed.toList();
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Recent Logs',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              decoration: BoxDecoration(
+                color: const Color(0xFF0A0E27),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              padding: const EdgeInsets.all(8),
+              constraints: const BoxConstraints(maxHeight: 200),
+              child: SingleChildScrollView(
+                reverse: true,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: displayLogs
+                      .map((log) => Text(
+                        log,
+                        style: const TextStyle(
+                          fontSize: 10,
+                          color: Colors.grey,
+                          fontFamily: 'monospace',
+                        ),
+                      ))
+                      .toList(),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../models/bot_params.dart';
+import '../providers/bot_provider.dart';
+
+class BotConfigScreen extends StatefulWidget {
+  final BotParams? initialParams;
+
+  const BotConfigScreen({Key? key, this.initialParams}) : super(key: key);
+
+  @override
+  State<BotConfigScreen> createState() => _BotConfigScreenState();
+}
+
+class _BotConfigScreenState extends State<BotConfigScreen> {
+  late TextEditingController _symbolController;
+  late TextEditingController _initialLotController;
+  late TextEditingController _lotMultiplierController;
+  late TextEditingController _maxLotController;
+  late TextEditingController _gridStepPointsController;
+  late TextEditingController _maxGridTradesController;
+  late TextEditingController _takeProfitController;
+  late TextEditingController _maxLossController;
+  late TextEditingController _checkIntervalController;
+  late String _direction;
+
+  @override
+  void initState() {
+    super.initState();
+    final params = widget.initialParams ??
+        BotParams(
+          symbol: 'EURUSD',
+          direction: 'buy',
+          initialLot: 0.1,
+          lotMultiplier: 1.5,
+          maxLot: 10.0,
+          gridStepPoints: 50,
+          maxGridTrades: 10,
+          takeProfitUsd: 100.0,
+          maxLossUsd: 500.0,
+        );
+
+    _symbolController = TextEditingController(text: params.symbol);
+    _initialLotController =
+        TextEditingController(text: params.initialLot.toString());
+    _lotMultiplierController =
+        TextEditingController(text: params.lotMultiplier.toString());
+    _maxLotController = TextEditingController(text: params.maxLot.toString());
+    _gridStepPointsController =
+        TextEditingController(text: params.gridStepPoints.toString());
+    _maxGridTradesController =
+        TextEditingController(text: params.maxGridTrades.toString());
+    _takeProfitController =
+        TextEditingController(text: params.takeProfitUsd.toString());
+    _maxLossController =
+        TextEditingController(text: params.maxLossUsd.toString());
+    _checkIntervalController =
+        TextEditingController(text: params.checkInterval.toString());
+    _direction = params.direction;
+  }
+
+  @override
+  void dispose() {
+    _symbolController.dispose();
+    _initialLotController.dispose();
+    _lotMultiplierController.dispose();
+    _maxLotController.dispose();
+    _gridStepPointsController.dispose();
+    _maxGridTradesController.dispose();
+    _takeProfitController.dispose();
+    _maxLossController.dispose();
+    _checkIntervalController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Configure Bot'),
+        centerTitle: true,
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          children: [
+            _buildTextField('Symbol', _symbolController),
+            const SizedBox(height: 16),
+            _buildDirectionToggle(),
+            const SizedBox(height: 16),
+            const Divider(),
+            const SizedBox(height: 16),
+            _buildTextField(
+              'Initial Lot',
+              _initialLotController,
+              keyboardType: TextInputType.number,
+            ),
+            const SizedBox(height: 16),
+            _buildTextField(
+              'Lot Multiplier',
+              _lotMultiplierController,
+              keyboardType: TextInputType.number,
+            ),
+            const SizedBox(height: 16),
+            _buildTextField(
+              'Max Lot',
+              _maxLotController,
+              keyboardType: TextInputType.number,
+            ),
+            const SizedBox(height: 16),
+            _buildTextField(
+              'Grid Step (Points)',
+              _gridStepPointsController,
+              keyboardType: TextInputType.number,
+            ),
+            const SizedBox(height: 16),
+            _buildTextField(
+              'Max Grid Trades',
+              _maxGridTradesController,
+              keyboardType: TextInputType.number,
+            ),
+            const SizedBox(height: 16),
+            const Divider(),
+            const SizedBox(height: 16),
+            _buildTextField(
+              'Take Profit (USD)',
+              _takeProfitController,
+              keyboardType: TextInputType.number,
+            ),
+            const SizedBox(height: 16),
+            _buildTextField(
+              'Max Loss (USD)',
+              _maxLossController,
+              keyboardType: TextInputType.number,
+            ),
+            const SizedBox(height: 16),
+            _buildTextField(
+              'Check Interval (Seconds)',
+              _checkIntervalController,
+              keyboardType: TextInputType.number,
+            ),
+            const SizedBox(height: 32),
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: ElevatedButton(
+                onPressed: _startBot,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.green,
+                ),
+                child: const Text(
+                  'Start Bot',
+                  style: TextStyle(fontSize: 16),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTextField(
+    String label,
+    TextEditingController controller, {
+    TextInputType keyboardType = TextInputType.text,
+  }) {
+    return TextField(
+      controller: controller,
+      keyboardType: keyboardType,
+      decoration: InputDecoration(
+        labelText: label,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(8),
+        ),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      ),
+    );
+  }
+
+  Widget _buildDirectionToggle() {
+    return Row(
+      children: [
+        Expanded(
+          child: GestureDetector(
+            onTap: () => setState(() => _direction = 'buy'),
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              decoration: BoxDecoration(
+                color: _direction == 'buy' ? Colors.green : Colors.grey[800],
+                borderRadius: const BorderRadius.only(
+                  topLeft: Radius.circular(8),
+                  bottomLeft: Radius.circular(8),
+                ),
+              ),
+              child: const Center(
+                child: Text(
+                  'BUY',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+            ),
+          ),
+        ),
+        Expanded(
+          child: GestureDetector(
+            onTap: () => setState(() => _direction = 'sell'),
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              decoration: BoxDecoration(
+                color: _direction == 'sell' ? Colors.red : Colors.grey[800],
+                borderRadius: const BorderRadius.only(
+                  topRight: Radius.circular(8),
+                  bottomRight: Radius.circular(8),
+                ),
+              ),
+              child: const Center(
+                child: Text(
+                  'SELL',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  void _startBot() {
+    try {
+      final params = BotParams(
+        symbol: _symbolController.text,
+        direction: _direction,
+        initialLot: double.parse(_initialLotController.text),
+        lotMultiplier: double.parse(_lotMultiplierController.text),
+        maxLot: double.parse(_maxLotController.text),
+        gridStepPoints: int.parse(_gridStepPointsController.text),
+        maxGridTrades: int.parse(_maxGridTradesController.text),
+        takeProfitUsd: double.parse(_takeProfitController.text),
+        maxLossUsd: double.parse(_maxLossController.text),
+        checkInterval: double.parse(_checkIntervalController.text),
+      );
+
+      context.read<BotProvider>().startBot(params);
+      Navigator.of(context).pop();
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Invalid input: $e')),
+      );
+    }
+  }
+}import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../models/server_config.dart';
+import '../providers/server_provider.dart';
+
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({Key? key}) : super(key: key);
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  late TextEditingController _hostController;
+  late TextEditingController _portController;
+  late TextEditingController _mtPathController;
+  late TextEditingController _loginController;
+  late TextEditingController _passwordController;
+  late TextEditingController _serverController;
+  late String _brokerType;
+
+  @override
+  void initState() {
+    super.initState();
+    final config = context.read<ServerProvider>().config;
+
+    _hostController = TextEditingController(text: config?.host ?? '192.168.1.100');
+    _portController = TextEditingController(text: (config?.port ?? 8787).toString());
+    _mtPathController = TextEditingController(text: config?.mtTerminalPath ?? '');
+    _loginController = TextEditingController(text: (config?.login ?? '').toString());
+    _passwordController = TextEditingController(text: config?.password ?? '');
+    _serverController = TextEditingController(text: config?.server ?? '');
+    _brokerType = config?.brokerType ?? 'mt5';
+  }
+
+  @override
+  void dispose() {
+    _hostController.dispose();
+    _portController.dispose();
+    _mtPathController.dispose();
+    _loginController.dispose();
+    _passwordController.dispose();
+    _serverController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Settings'),
+        centerTitle: true,
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Broker Selection
+            const Text(
+              'Broker Type',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: _buildBrokerButton('MT5', 'mt5'),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _buildBrokerButton('MT4', 'mt4'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 24),
+
+            // Server Configuration
+            const Text(
+              'Server Configuration',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+            _buildTextField('Host/IP', _hostController),
+            const SizedBox(height: 16),
+            _buildTextField(
+              'Port',
+              _portController,
+              keyboardType: TextInputType.number,
+            ),
+            const SizedBox(height: 16),
+            _buildTextField(
+              'MT Terminal Path (Optional)',
+              _mtPathController,
+              hint: 'e.g., C:\\\\Program Files\\\\MetaTrader 5\\\\terminal.exe',
+            ),
+            const SizedBox(height: 24),
+
+            // Credentials
+            const Text(
+              'Trading Account Credentials (Optional)',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Leave empty to use current MT terminal account',
+              style: TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+            const SizedBox(height: 12),
+            _buildTextField(
+              'Login (Account Number)',
+              _loginController,
+              keyboardType: TextInputType.number,
+            ),
+            const SizedBox(height: 16),
+            _buildTextField(
+              'Password',
+              _passwordController,
+              obscureText: true,
+            ),
+            const SizedBox(height: 16),
+            _buildTextField(
+              'Server Name',
+              _serverController,
+              hint: 'e.g., MetaQuotes-Demo',
+            ),
+            const SizedBox(height: 32),
+
+            // Action Buttons
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: ElevatedButton(
+                onPressed: _testConnection,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.blue,
+                ),
+                child: const Text('Test Connection'),
+              ),
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: ElevatedButton(
+                onPressed: _saveSettings,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.green,
+                ),
+                child: const Text('Save Settings'),
+              ),
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: ElevatedButton(
+                onPressed: _clearSettings,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.red,
+                ),
+                child: const Text('Clear All Settings'),
+              ),
+            ),
+            const SizedBox(height: 24),
+
+            // Status Display
+            Consumer<ServerProvider>(
+              builder: (context, provider, _) {
+                if (provider.error != null) {
+                  return Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.red.withOpacity(0.2),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.red),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Error',
+                          style: TextStyle(
+                            color: Colors.red,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          provider.error!,
+                          style: const TextStyle(color: Colors.red, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  );
+                }
+
+                if (provider.isConnected) {
+                  return Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.green.withOpacity(0.2),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.green),
+                    ),
+                    child: const Text(
+                      '✓ Connected Successfully',
+                      style: TextStyle(
+                        color: Colors.green,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  );
+                }
+
+                return const SizedBox.shrink();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBrokerButton(String label, String value) {
+    final isSelected = _brokerType == value;
+    return GestureDetector(
+      onTap: () => setState(() => _brokerType = value),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        decoration: BoxDecoration(
+          color: isSelected ? Colors.blue : Colors.grey[800],
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: isSelected ? Colors.blue : Colors.grey[700]!,
+          ),
+        ),
+        child: Center(
+          child: Text(
+            label,
+            style: const TextStyle(fontWeight: FontWeight.bold),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTextField(
+    String label,
+    TextEditingController controller, {
+    TextInputType keyboardType = TextInputType.text,
+    bool obscureText = false,
+    String? hint,
+  }) {
+    return TextField(
+      controller: controller,
+      keyboardType: keyboardType,
+      obscureText: obscureText,
+      decoration: InputDecoration(
+        labelText: label,
+        hintText: hint,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(8),
+        ),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      ),
+    );
+  }
+
+  Future<void> _testConnection() async {
+    _saveSettings();
+    final provider = context.read<ServerProvider>();
+    await provider.testConnection();
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            provider.isConnected ? 'Connected!' : 'Connection failed',
+          ),
+          backgroundColor: provider.isConnected ? Colors.green : Colors.red,
+        ),
+      );
+    }
+  }
+
+  void _saveSettings() {
+    try {
+      final config = ServerConfig(
+        host: _hostController.text,
+        port: int.parse(_portController.text),
+        brokerType: _brokerType,
+        mtTerminalPath:
+            _mtPathController.text.isEmpty ? null : _mtPathController.text,
+        login: _loginController.text.isEmpty
+            ? null
+            : int.tryParse(_loginController.text),
+        password: _passwordController.text.isEmpty ? null : _passwordController.text,
+        server: _serverController.text.isEmpty ? null : _serverController.text,
+      );
+
+      context.read<ServerProvider>().saveConfig(config);
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Settings saved'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Error: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  void _clearSettings() {
+    showDialog(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Clear All Settings?'),
+        content: const Text(
+          'This will remove all saved server configuration and credentials.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () {
+              context.read<ServerProvider>().clearConfig();
+              Navigator.of(context).pop();
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Settings cleared'),
+                  backgroundColor: Colors.red,
+                ),
+              );
+            },
+            child: const Text('Clear', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+  }
+}
